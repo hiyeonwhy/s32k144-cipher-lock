@@ -36,6 +36,7 @@ jobs:
           import json
           import os
           import urllib.request
+          from collections import defaultdict
           from datetime import datetime, timezone, timedelta
 
           with open("sprint.json", encoding="utf-8") as f:
@@ -83,6 +84,13 @@ jobs:
           unestimated = 0
           lines = []
 
+          # 팀원별 Story Points 집계
+          user_stats = defaultdict(lambda: {
+              "total": 0,
+              "done": 0,
+              "unestimated": 0
+          })
+
           for item in items:
               content = item.get("content") or {}
               title = content.get("title") or item.get("title") or "제목 없음"
@@ -103,6 +111,8 @@ jobs:
 
               sprint = sprint or "미배정"
 
+              is_done = status.casefold() == "done"
+
               if points is None:
                   points_text = "미산정"
                   unestimated += 1
@@ -110,9 +120,22 @@ jobs:
                   points_text = f"{points:g} SP"
                   total_points += points
 
-                  if status.casefold() == "done":
+                  if is_done:
                       done_points += points
 
+              # 담당자별 전체 및 완료 Story Points 계산
+              for user in users:
+                  stats = user_stats[user]
+
+                  if points is None:
+                      stats["unestimated"] += 1
+                  else:
+                      stats["total"] += points
+
+                      if is_done:
+                          stats["done"] += points
+
+              # 기존 업무별 상세 정보 유지
               lines.append(
                   f"업무: {title}\n"
                   f"담당자: {', '.join(users)}\n"
@@ -139,6 +162,61 @@ jobs:
               f"SP 미산정 업무: {unestimated}건\n"
           )
 
+          # 팀원별 Story Points 종합 결과 생성
+          summary_lines = [
+              "\n━━━━━━━━━━━━━━━━━━━━",
+              "[팀원별 Story Points 종합]",
+              "━━━━━━━━━━━━━━━━━━━━"
+          ]
+
+          for user, stats in sorted(user_stats.items()):
+              total = stats["total"]
+              done = stats["done"]
+              remaining = total - done
+
+              rate = (
+                  f"{done / total * 100:.1f}%"
+                  if total > 0 else "산정 불가"
+              )
+
+              summary_lines.extend([
+                  f"\n담당자: {user}",
+                  f"전체 SP: {total:g} SP",
+                  f"완료 SP: {done:g} SP",
+                  f"미완료 SP: {remaining:g} SP",
+                  f"완료율: {rate}",
+                  f"SP 미산정 업무: {stats['unestimated']}건"
+              ])
+
+          if not user_stats:
+              summary_lines.append("집계할 업무가 없습니다.")
+
+          # 미배정 항목은 실제 담당자 수에서 제외
+          user_count = sum(
+              1 for user in user_stats
+              if user != "미배정"
+          )
+
+          summary_lines.extend([
+              "\n━━━━━━━━━━━━━━━━━━━━",
+              "[최종 종합 결과]",
+              "━━━━━━━━━━━━━━━━━━━━",
+              f"전체 담당자: {user_count}명",
+              f"전체 업무: {len(items)}건",
+              f"전체 배정 SP: {total_points:g} SP",
+              f"완료 SP: {done_points:g} SP",
+              f"남은 SP: {total_points - done_points:g} SP",
+              f"전체 완료율: {completion}",
+              f"SP 미산정 업무: {unestimated}건"
+          ])
+
+          # 기존 업무 목록 뒤에 종합 결과 추가
+          if not items:
+              lines.append("등록된 업무가 없습니다.\n")
+
+          lines.extend(summary_lines)
+
+          # Slack 메시지 길이에 따른 페이지 분할
           chunks = [""]
 
           for line in lines:
@@ -146,9 +224,7 @@ jobs:
                   chunks.append("")
               chunks[-1] += "\n" + line
 
-          if not items:
-              chunks = ["등록된 업무가 없습니다."]
-
+          # Slack Webhook 전송
           for i, chunk in enumerate(chunks, 1):
               message = (
                   f"{header}"
