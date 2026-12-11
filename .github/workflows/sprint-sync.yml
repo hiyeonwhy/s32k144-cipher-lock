@@ -17,14 +17,32 @@ jobs:
       GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
       PROJECT_OWNER: hiyeonwhy
-      PROJECT_NUMBER: "1"
+      PROJECT_NUMBER: "2"
 
     steps:
       - name: Get current sprint
         run: |
+          gh project field-list "$PROJECT_NUMBER" \
+            --owner "$PROJECT_OWNER" \
+            --limit 100 \
+            --format json > fields.json
+
+          FIELD=$(jq -r '
+            [.fields[] |
+            select(.type == "ProjectV2IterationField")] |
+            (map(select(.name == "Sprint"))[0] //
+            map(select(.name == "Iteration"))[0] //
+            .[0]).name // empty
+          ' fields.json)
+
+          if [ -z "$FIELD" ]; then
+            echo "Iteration field not found"
+            exit 1
+          fi
+
           gh project item-list "$PROJECT_NUMBER" \
             --owner "$PROJECT_OWNER" \
-            --query "iteration:@current" \
+            --query "\"$FIELD\":@current" \
             --limit 1000 \
             --format json > sprint.json
 
@@ -36,7 +54,7 @@ jobs:
           import urllib.request
           from datetime import datetime, timezone, timedelta
 
-          with open("sprint.json") as f:
+          with open("sprint.json", encoding="utf-8") as f:
               data = json.load(f)
 
           items = data["items"]
@@ -45,28 +63,47 @@ jobs:
           ).strftime("%Y-%m-%d %H:%M KST")
 
           lines = []
+
           for item in items:
               content = item.get("content") or {}
-              title = content.get("title", item.get("title", "제목 없음"))
+              title = content.get("title") or item.get("title") or "제목 없음"
               users = item.get("assignees") or ["미배정"]
-              status = item.get("status", "미설정")
+              status = item.get("status") or "미설정"
               labels = item.get("labels") or []
-              url = content.get("url", "")
+              url = content.get("url") or ""
 
               lines.append(
-                  f"• {', '.join(users)} | {title} | "
-                  f"{status} | {', '.join(labels)} | {url}"
+                  f"업무: {title}\n"
+                  f"담당자: {', '.join(users)}\n"
+                  f"상태: {status}\n"
+                  f"라벨: {', '.join(labels) or '없음'}\n"
+                  f"링크: {url}\n"
               )
 
-          header = f"[스프린트 현황] {now} / 총 {len(items)}건"
+          header = (
+              f"[스프린트 현황]\n"
+              f"조회 시간: {now}\n"
+              f"프로젝트: hiyeonwhy/projects/2\n"
+              f"전체 업무: {len(items)}건\n"
+          )
+
           chunks = [""]
+
           for line in lines:
               if len(chunks[-1]) + len(line) > 2800:
                   chunks.append("")
-              chunks[-1] += line + "\n"
+              chunks[-1] += "\n" + line
+
+          if not items:
+              chunks = ["현재 스프린트에 배정된 업무가 없습니다."]
 
           for i, chunk in enumerate(chunks, 1):
-              message = f"{header} ({i}/{len(chunks)})\n{chunk}"
+              message = (
+                  f"{header}"
+                  f"페이지: {i}/{len(chunks)}\n"
+                  f"{chunk}"
+              )
+
               payload = json.dumps({
                   "text": message,
                   "mrkdwn": False
@@ -79,5 +116,5 @@ jobs:
               )
 
               with urllib.request.urlopen(request) as response:
-                  print(response.status)
+                  print("Slack response:", response.status)
           PY
