@@ -67,7 +67,7 @@ jobs:
 
           def get_points(item):
               value = get_field(
-                  item, "Story Points", "SP"
+                  item, "storypoint", "Story Points", "SP"
               )
 
               if isinstance(value, dict):
