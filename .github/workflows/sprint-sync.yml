@@ -16,35 +16,19 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-      PROJECT_OWNER: hiyeonwhy
+      PROJECT_OWNER: "@me"
       PROJECT_NUMBER: "2"
 
     steps:
-      - name: Get current sprint
+      - name: Get project items
         run: |
-          gh project field-list "$PROJECT_NUMBER" \
-            --owner "$PROJECT_OWNER" \
-            --limit 100 \
-            --format json > fields.json
-
-          FIELD=$(jq -r '
-            [.fields[] |
-            select(.type == "ProjectV2IterationField")] |
-            (map(select(.name == "Sprint"))[0] //
-            map(select(.name == "Iteration"))[0] //
-            .[0]).name // empty
-          ' fields.json)
-
-          if [ -z "$FIELD" ]; then
-            echo "Iteration field not found"
-            exit 1
-          fi
-
           gh project item-list "$PROJECT_NUMBER" \
             --owner "$PROJECT_OWNER" \
-            --query "\"$FIELD\":@current" \
             --limit 1000 \
             --format json > sprint.json
+
+          echo "Total items:"
+          jq '.items | length' sprint.json
 
       - name: Send to Slack
         run: |
@@ -58,10 +42,45 @@ jobs:
               data = json.load(f)
 
           items = data["items"]
+
           now = datetime.now(
               timezone(timedelta(hours=9))
           ).strftime("%Y-%m-%d %H:%M KST")
 
+          def get_field(item, *names):
+              def normalize(value):
+                  return "".join(
+                      c for c in value.casefold()
+                      if c.isalnum()
+                  )
+
+              normalized = {
+                  normalize(k): v
+                  for k, v in item.items()
+              }
+
+              for name in names:
+                  value = normalized.get(normalize(name))
+                  if value is not None:
+                      return value
+              return None
+
+          def get_points(item):
+              value = get_field(
+                  item, "Story Points", "SP"
+              )
+
+              if isinstance(value, dict):
+                  value = value.get("number")
+
+              try:
+                  return float(value)
+              except (ValueError, TypeError):
+                  return None
+
+          total_points = 0
+          done_points = 0
+          unestimated = 0
           lines = []
 
           for item in items:
@@ -72,19 +91,52 @@ jobs:
               labels = item.get("labels") or []
               url = content.get("url") or ""
 
+              points = get_points(item)
+
+              sprint = get_field(
+                  item, "개발", "개발 1주차",
+                  "Sprint", "Iteration"
+              )
+
+              if isinstance(sprint, dict):
+                  sprint = sprint.get("title") or sprint.get("name")
+
+              sprint = sprint or "미배정"
+
+              if points is None:
+                  points_text = "미산정"
+                  unestimated += 1
+              else:
+                  points_text = f"{points:g} SP"
+                  total_points += points
+
+                  if status.casefold() == "done":
+                      done_points += points
+
               lines.append(
                   f"업무: {title}\n"
                   f"담당자: {', '.join(users)}\n"
                   f"상태: {status}\n"
+                  f"스프린트: {sprint}\n"
+                  f"Story Points: {points_text}\n"
                   f"라벨: {', '.join(labels) or '없음'}\n"
                   f"링크: {url}\n"
               )
 
+          completion = (
+              f"{done_points / total_points * 100:.1f}%"
+              if total_points > 0 else "산정 불가"
+          )
+
           header = (
-              f"[스프린트 현황]\n"
+              f"[프로젝트 업무 현황]\n"
               f"조회 시간: {now}\n"
               f"프로젝트: hiyeonwhy/projects/2\n"
               f"전체 업무: {len(items)}건\n"
+              f"전체 Story Points: {total_points:g} SP\n"
+              f"완료 Story Points: {done_points:g} SP\n"
+              f"SP 기준 완료율: {completion}\n"
+              f"SP 미산정 업무: {unestimated}건\n"
           )
 
           chunks = [""]
@@ -95,7 +147,7 @@ jobs:
               chunks[-1] += "\n" + line
 
           if not items:
-              chunks = ["현재 스프린트에 배정된 업무가 없습니다."]
+              chunks = ["등록된 업무가 없습니다."]
 
           for i, chunk in enumerate(chunks, 1):
               message = (
