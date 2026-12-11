@@ -1,0 +1,83 @@
+
+name: Sprint Slack Sync
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 * * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    env:
+      GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      PROJECT_OWNER: hiyeonwhy
+      PROJECT_NUMBER: "1"
+
+    steps:
+      - name: Get current sprint
+        run: |
+          gh project item-list "$PROJECT_NUMBER" \
+            --owner "$PROJECT_OWNER" \
+            --query "iteration:@current" \
+            --limit 1000 \
+            --format json > sprint.json
+
+      - name: Send to Slack
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+          from datetime import datetime, timezone, timedelta
+
+          with open("sprint.json") as f:
+              data = json.load(f)
+
+          items = data["items"]
+          now = datetime.now(
+              timezone(timedelta(hours=9))
+          ).strftime("%Y-%m-%d %H:%M KST")
+
+          lines = []
+          for item in items:
+              content = item.get("content") or {}
+              title = content.get("title", item.get("title", "제목 없음"))
+              users = item.get("assignees") or ["미배정"]
+              status = item.get("status", "미설정")
+              labels = item.get("labels") or []
+              url = content.get("url", "")
+
+              lines.append(
+                  f"• {', '.join(users)} | {title} | "
+                  f"{status} | {', '.join(labels)} | {url}"
+              )
+
+          header = f"[스프린트 현황] {now} / 총 {len(items)}건"
+          chunks = [""]
+          for line in lines:
+              if len(chunks[-1]) + len(line) > 2800:
+                  chunks.append("")
+              chunks[-1] += line + "\n"
+
+          for i, chunk in enumerate(chunks, 1):
+              message = f"{header} ({i}/{len(chunks)})\n{chunk}"
+              payload = json.dumps({
+                  "text": message,
+                  "mrkdwn": False
+              }).encode("utf-8")
+
+              request = urllib.request.Request(
+                  os.environ["SLACK_WEBHOOK_URL"],
+                  data=payload,
+                  headers={"Content-Type": "application/json"}
+              )
+
+              with urllib.request.urlopen(request) as response:
+                  print(response.status)
+          PY
